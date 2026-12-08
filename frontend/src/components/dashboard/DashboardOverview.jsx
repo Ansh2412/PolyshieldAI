@@ -46,13 +46,35 @@ export default function DashboardOverview() {
     }
   }
 
-  function startPolling(scanId) {
+  function startPolling(scanId, mode = 'static') {
     stopPolling();
     pollingTimerRef.current = setInterval(async () => {
       try {
         const doc = await fetchScanById(scanId);
         setSelectedScan(doc);
         loadScans();
+
+        if (mode === 'dynamic') {
+          if (doc.status === 'FEATURE_EXTRACTION' || doc.status === 'COMPLETED') {
+            try {
+              const dyn = await fetchDynamicAnalysis(scanId);
+              setDynamicResult(dyn);
+              stopPolling();
+              setDynamicLoading(false);
+              setStatusMessage({ type: 'success', text: `Dynamic sandbox analysis completed! Provider: ${dyn.dynamic_result?.provider || 'mock'}` });
+              return;
+            } catch {
+              // Telemetry may still be flushing if scan is COMPLETED prior to dynamic run
+            }
+          } else if (doc.status === 'FAILED') {
+            stopPolling();
+            setDynamicLoading(false);
+            setStatusMessage({ type: 'error', text: `Dynamic sandbox analysis failed: ${doc.error || 'Unknown sandbox error'}` });
+            return;
+          }
+          setStatusMessage({ type: 'info', text: `Dynamic sandbox running via Celery worker... Current state: ${doc.status}` });
+          return;
+        }
 
         if (doc.status === 'COMPLETED') {
           stopPolling();
@@ -75,6 +97,7 @@ export default function DashboardOverview() {
       } catch (err) {
         stopPolling();
         setAnalyzing(false);
+        setDynamicLoading(false);
         setStatusMessage({ type: 'error', text: `Polling failed: ${err.message}` });
       }
     }, 2500);
@@ -168,12 +191,29 @@ export default function DashboardOverview() {
       setDynamicLoading(true);
       setStatusMessage({ type: 'info', text: 'Enqueuing dynamic sandbox analysis...' });
       await triggerDynamicAnalysis(selectedScan.scan_id);
-      setStatusMessage({ type: 'success', text: `Dynamic sandbox job enqueued! Polling status...` });
-      startPolling(selectedScan.scan_id);
+
+      // With CELERY_TASK_ALWAYS_EAGER=true, the sandbox task finishes synchronously before returning.
+      const updatedDoc = await fetchScanById(selectedScan.scan_id);
+      setSelectedScan(updatedDoc);
+      loadScans();
+
+      if (updatedDoc.status === 'FEATURE_EXTRACTION') {
+        try {
+          const dyn = await fetchDynamicAnalysis(selectedScan.scan_id);
+          setDynamicResult(dyn);
+          setDynamicLoading(false);
+          setStatusMessage({ type: 'success', text: `Dynamic sandbox analysis completed! Provider: ${dyn.dynamic_result?.provider || 'mock'}` });
+          return;
+        } catch {
+          // Fall through to async polling if telemetry is not persisted yet
+        }
+      }
+
+      setStatusMessage({ type: 'info', text: 'Dynamic sandbox job enqueued! Polling status...' });
+      startPolling(selectedScan.scan_id, 'dynamic');
     } catch (err) {
-      setStatusMessage({ type: 'error', text: err.message });
-    } finally {
       setDynamicLoading(false);
+      setStatusMessage({ type: 'error', text: err.message });
     }
   }
 
@@ -398,7 +438,7 @@ export default function DashboardOverview() {
             <form onSubmit={handleExecutePipeline} className="flex flex-col sm:flex-row gap-3">
               <input
                 type="file"
-                accept=".exe,.dll,.sys"
+                accept=".exe,.dll,.sys,.scr,.bin"
                 onChange={(e) => setSelectedFile(e.target.files[0])}
                 className="text-xs font-mono text-slate-300 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-cyan-500/20 file:text-cyan-400 hover:file:bg-cyan-500/30 cursor-pointer"
               />

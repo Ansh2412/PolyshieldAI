@@ -33,6 +33,8 @@ async def init_db_indexes():
 
 
 async def connect_to_mongo():
+    if db.client is not None and db.db is not None:
+        return
     logger.info("Initializing MongoDB connection...")
     try:
         db.client = AsyncIOMotorClient(
@@ -46,12 +48,18 @@ async def connect_to_mongo():
         await init_db_indexes()
     except Exception as e:
         logger.warning(f"MongoDB connection failed: {e}. Application will fallback gracefully or run offline mode.")
+        if db.client:
+            db.client.close()
+        db.client = None
+        db.db = None
 
 
 async def close_mongo_connection():
     if db.client:
         logger.info("Closing MongoDB connection...")
         db.client.close()
+        db.client = None
+        db.db = None
         logger.info("MongoDB connection closed.")
 
 

@@ -41,6 +41,9 @@ class DynamicDatasetBuilder:
         if not raw_events and isinstance(dynamic_result, dict):
             raw_events = dynamic_result.get("normalized_events") or dynamic_result.get("raw_event_stream") or dynamic_result.get("events") or []
 
+        if not raw_events:
+            raw_events = self._extract_events_from_dynamic_result(dynamic_result)
+
         last_time = 0
         for ev in raw_events:
             if isinstance(ev, dict):
@@ -83,6 +86,46 @@ class DynamicDatasetBuilder:
             group_id=group_id,
             events=events,
         )
+
+    @staticmethod
+    def _extract_events_from_dynamic_result(dynamic_result: Any) -> List[Dict[str, Any]]:
+        """Extract chronologically ordered event dicts from typed DynamicAnalysisResult streams."""
+        def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+            val = obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+            return getattr(val, "value", val)
+
+        typed_streams = [
+            ("process_events", "process", "event_type", "", "pid"),
+            ("network_events", "network", "action", "NETWORK_", None),
+            ("dns_events", "network", "action", "NETWORK_DNS_QUERY", None),
+            ("filesystem_events", "filesystem", "operation", "FILESYSTEM_", "process_id"),
+            ("registry_events", "registry", "operation", "REGISTRY_", "process_id"),
+            ("api_events", "api", "category", "API_", "process_id"),
+        ]
+
+        extracted: List[Dict[str, Any]] = []
+        for field_name, category, action_key, prefix, pid_key in typed_streams:
+            items = _get_field(dynamic_result, field_name) or []
+            for item in items:
+                rel_time = int(_get_field(item, "relative_time_ms", 0) or 0)
+                if field_name == "dns_events":
+                    ev_type = "NETWORK_DNS_QUERY"
+                else:
+                    raw_action = str(_get_field(item, action_key, "UNKNOWN") or "UNKNOWN").upper()
+                    ev_type = f"{prefix}{raw_action}" if prefix and not raw_action.startswith(prefix) else raw_action
+
+                pid = _get_field(item, pid_key) if pid_key else None
+                meta = _get_field(item, "metadata", {})
+                extracted.append({
+                    "relative_time_ms": rel_time,
+                    "event_type": ev_type,
+                    "category": category,
+                    "pid": pid,
+                    "metadata": meta if isinstance(meta, dict) else {},
+                })
+
+        extracted.sort(key=lambda x: x["relative_time_ms"])
+        return extracted
 
     def encode_sequence(self, sequence: DynamicBehavioralSequence) -> Tuple[np.ndarray, Dict[str, Any]]:
         """Encode a single DynamicBehavioralSequence into a fixed-length token vector.

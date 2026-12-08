@@ -108,11 +108,11 @@ class ExplanationService:
             dynamic_exp = self.dynamic_explainer.explain_telemetry(dyn_res, top_k=5)
 
             # Build Observed Evidence from dynamic trace (FACTS, not attributions)
-            metrics = dyn_res.get("metrics", {})
+            metrics = dyn_res.get("metrics") or dynamic_doc.get("dynamic_features") or {}
             evidence_items.extend([
                 EvidenceItem(
                     metric_name="process_count",
-                    metric_value=metrics.get("process_count", 0),
+                    metric_value=metrics.get("process_count", len(dyn_res.get("process_events", []))),
                     category="dynamic_telemetry",
                     description="Count of processes created during sandbox execution trace",
                 ),
